@@ -18,25 +18,7 @@
 
 ### 模式一：实时后端模式（推荐）
 
-**Windows 直接双击：** 双击项目根目录的 `StudentManageSystemServer.exe`。它会把工作目录切到 exe 所在目录、以 C 后端模式启动，并自动用默认浏览器打开首页（默认 **http://127.0.0.1:8080**）。8080 被占用时会提示并自动尝试 8081、8082……（最多到 8100），实际地址以控制台打印为准。启动器也支持参数：
-
-```bash
-./StudentManageSystemServer.exe              # 默认端口，自动开浏览器，被占用时自动换后续端口
-./StudentManageSystemServer.exe 9000         # 指定端口，被占用时直接报错，不会换端口
-./StudentManageSystemServer.exe --no-browser # 只启动服务，不自动打开浏览器
-```
-
-启动器源码在 [`launcher/ServerLauncher.c`](../launcher/ServerLauncher.c)，重新编译：
-
-```bash
-# Windows / MinGW
-gcc -std=c11 -O2 -Wall -o StudentManageSystemServer.exe launcher/ServerLauncher.c Server.c Student.c ForwardList.c StudentManager.c -lws2_32
-
-# Linux / macOS 去掉 -lws2_32（自动打开浏览器依赖 xdg-open / open 命令）
-gcc -std=c11 -O2 -Wall -o StudentManageSystemServer launcher/ServerLauncher.c Server.c Student.c ForwardList.c StudentManager.c
-```
-
-**手动启动通用程序：** 原来的 `StudentManageSystem.exe` 既能开控制台菜单，也能带 `server` 参数启动 HTTP 服务：
+C 程序现在只有一个入口：同一个可执行文件既能开控制台菜单，也能启动 HTTP 服务。
 
 ```bash
 # Windows / MinGW
@@ -56,7 +38,7 @@ gcc -std=c11 -Wall -o StudentManageSystem main.c Student.c ForwardList.c Student
 
 Windows 也可以直接双击项目根目录的 `start-server.bat`，它会自动查找 `build/Debug/outDebug.exe`（或 Release 版本）并以 `server` 模式启动。
 
-手动启动后，用浏览器打开终端提示的地址（默认 **http://127.0.0.1:8080**）；双击启动器会自动完成这一步。
+然后打开终端提示的地址（默认 **http://127.0.0.1:8080**）。
 
 此时前端会自动识别 C 后端：
 
@@ -260,7 +242,7 @@ node web/tests/browser-smoke.mjs
 
 - **本地模式**下，网页与 C 程序之间仍是文件交换，需要手动导入 / 导出；使用 C 服务托管时则是实时同步。
 - 实时后端模式只监听 `127.0.0.1`，没有登录鉴权，仅适合本机使用；服务为单线程，适合个人/小规模场景。
-- 用 `StudentManageSystem.exe server` 或 `start-server.bat` 时，需要从项目根目录启动，否则找不到 `web/` 和 `data/`；双击启动器 `StudentManageSystemServer.exe` 会自动切到 exe 所在目录，不需要手动切换。
+- 实时后端模式需要从项目根目录启动可执行文件（或 `start-server.bat`），否则找不到 `web/` 和 `data/`。
 - 不要同时运行 C 控制台程序和 HTTP 服务：两者都会写 `data/student.txt`，后保存的会覆盖先保存的数据。
 - 本地模式的学生数据存在浏览器 `localStorage`，换浏览器或清除站点数据后需要重新导入备份。
 - 导入 C 文件时会跳过成绩不在 0–100、学号重复或姓名不是合法 UTF-8 的记录；
@@ -272,8 +254,7 @@ node web/tests/browser-smoke.mjs
 
 ## 实时后端架构
 
-- C 侧新增 [`Server.c`](../Server.c)，复用 `StudentManager`、`ForwardList`、`Student`，在 `127.0.0.1` 上提供 `/api/*` JSON 接口，并托管 `web/` 静态文件；`main.c` 是控制台/服务程序的入口，通过 `server` 参数进入服务模式。
-- [`launcher/ServerLauncher.c`](../launcher/ServerLauncher.c) 是双击启动器的独立入口：切到 exe 所在目录、调用 `server_run_with_options()` 以 C 后端启动，成功后自动打开默认浏览器；默认端口被占用时依次向后回退。
+- C 侧新增 [`Server.c`](../Server.c)，复用 `StudentManager`、`ForwardList`、`Student`，在 `127.0.0.1` 上提供 `/api/*` JSON 接口，并托管 `web/` 静态文件；`main.c` 是唯一入口，通过 `server` 参数进入服务模式。
 - 服务端在返回 `index.html` 时会注入后端标记；前端检测到标记后，启动时通过 `/api/students` 加载数据，后续增删改直接调用 API。
 - 每次修改由 C 后端自动 `student_manager_save` 写入 `data/student.txt`。
 - 如果直接打开 `web/index.html` 或使用普通静态服务器，检测不到后端标记，前端自动回退到本地 `localStorage` 模式。
