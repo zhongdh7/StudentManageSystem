@@ -4,7 +4,7 @@
 
 本项目是一个 C 语言练习项目，主要用来实践**单向链表**、**动态内存管理**和**二进制文件读写**。
 
-另外，仓库内提供了一套零依赖的 Web 前端界面（[`web/`](web/README.md)）。既可以直接双击打开使用本地模式，也可以通过 C 程序自带的 HTTP 服务（[`Server.c`](Server.c)）启动**实时后端模式**：网页通过 `/api` 直接操作 C 程序内存中的学生数据，并自动写入 `data/student.txt`。控制台和 HTTP 服务共用同一个可执行文件，源码中只有 **`main.c` 里的一个 `main` 函数**。
+另外，仓库内提供了一套零依赖的 Web 前端界面（[`web/`](web/README.md)）。既可以直接双击打开使用本地模式，也可以通过 C 程序自带的 HTTP 服务（[`Server.c`](Server.c)）启动**实时后端模式**：网页通过 `/api` 直接操作 C 程序内存中的学生数据，并自动写入 `data/student.txt`。控制台和 HTTP 服务共用同一个可执行文件（入口在 `main.c`）；另外仓库根目录还提供编译好的双击启动器 **`StudentManageSystemServer.exe`**，无需任何参数即可启动 C 后端并自动打开浏览器，源码在 [`launcher/ServerLauncher.c`](launcher/ServerLauncher.c)。
 
 > **示例数据说明**：项目中的示例学生信息（包括界面演示、截图和自动化测试中使用的姓名、学号、成绩）均为虚构，仅用于展示功能，不对应任何真实个人；如与真实信息雷同，纯属巧合。实际导入或手动录入的学生数据除外。
 
@@ -26,12 +26,15 @@
 
 ```
 StudentManageSystem/
-├── main.c              唯一入口：控制台菜单 / HTTP 服务模式切换
+├── main.c              控制台/服务入口：控制台菜单 / HTTP 服务模式切换
+├── launcher/
+│   └── ServerLauncher.c 双击启动器入口：启动 C 后端并自动打开浏览器
 ├── Student.h/.c        学生实体：结构体定义、创建、打印、比较
 ├── ForwardList.h/.c    通用单向链表：节点管理、增删查
 ├── StudentManager.h/.c 业务逻辑：菜单、各功能的流程控制、文件存取
 ├── Server.h/.c         C HTTP 服务：REST API + 托管 Web 前端
 ├── start-server.bat    Windows 下启动服务（使用 build 目录中的可执行文件）
+├── StudentManageSystemServer.exe  双击即用的网页版启动器（已编译）
 ├── data/
 │   └── student.txt     数据文件（二进制，运行时生成，不纳入版本控制）
 ├── web/                Web 前端界面（原生 HTML/CSS/JS，详见 web/README.md）
@@ -95,7 +98,7 @@ typedef struct ForwardList
 
 ### 编译
 
-所有 `.c` 文件一起编译成同一个可执行文件。只有 `main.c` 中包含 `main`，`Server.c` 只提供 `server_run()`：
+控制台与 HTTP 服务程序以 `main.c` 为入口，`Server.c` 只提供 `server_run()` 等服务函数：
 
 ```bash
 # Windows / MinGW
@@ -104,6 +107,18 @@ gcc -std=c11 -Wall -o StudentManageSystem.exe main.c Student.c ForwardList.c Stu
 # Linux / macOS 去掉 -lws2_32
 gcc -std=c11 -Wall -o StudentManageSystem main.c Student.c ForwardList.c StudentManager.c Server.c
 ```
+
+双击启动器是另一个独立的目标，入口在 `launcher/ServerLauncher.c`，复用同样的业务与 HTTP 模块（仓库根目录的 `StudentManageSystemServer.exe` 已预先编译好，可以直接用）：
+
+```bash
+# Windows / MinGW
+gcc -std=c11 -O2 -Wall -o StudentManageSystemServer.exe launcher/ServerLauncher.c Server.c Student.c ForwardList.c StudentManager.c -lws2_32
+
+# Linux / macOS 去掉 -lws2_32（自动打开浏览器依赖 xdg-open / open 命令）
+gcc -std=c11 -O2 -Wall -o StudentManageSystemServer launcher/ServerLauncher.c Server.c Student.c ForwardList.c StudentManager.c
+```
+
+`launcher/` 已加入 [`.vscode/settings.json`](.vscode/settings.json) 的 `C_Cpp_Runner.excludeSearch`，避免一键编译时把两个 `main` 链接到一起。
 
 ### VS Code 一键编译
 
@@ -119,7 +134,23 @@ gcc -std=c11 -Wall -o StudentManageSystem main.c Student.c ForwardList.c Student
 
 ### 运行
 
-同一个可执行文件通过命令行参数切换模式：
+Windows 下最省事的方式：直接双击仓库根目录的 [`StudentManageSystemServer.exe`](StudentManageSystemServer.exe)。
+
+- 它会先把工作目录切到 exe 所在目录，再从那里加载 `web/` 和 `data/`，所以通过快捷方式、从其他目录启动也能正常工作；
+- 以 C 语言后端模式启动 HTTP 服务（首选端口 8080），监听成功后自动用系统默认浏览器打开首页；
+- 如果默认端口已被占用，会提示并自动尝试 8081、8082……（最多到 8100），实际访问地址以控制台打印的为准；
+- 找不到 `web/index.html`，或显式指定的端口不可用时会给出中文错误并等待按回车，窗口不会一闪而过。
+
+启动器也支持命令行参数：
+
+```bash
+./StudentManageSystemServer.exe              # 默认端口，自动打开浏览器；被占用时自动尝试后续端口
+./StudentManageSystemServer.exe 9000         # 显式指定端口并打开浏览器；该端口被占用时直接报错，不会换端口
+./StudentManageSystemServer.exe --no-browser # 只启动服务，不自动打开浏览器（脚本/测试用）
+./StudentManageSystemServer.exe --help
+```
+
+原来的通用可执行文件仍然通过命令行参数切换模式：
 
 ```bash
 # 控制台菜单模式
@@ -145,7 +176,9 @@ gcc -std=c11 -Wall -o StudentManageSystem main.c Student.c ForwardList.c Student
 
 由 C 程序启动本地 HTTP 服务，前端通过 `/api` 直接操作 C 内存中的学生数据，修改会自动写入 `data/student.txt`。
 
-**运行：** 不需要单独编译服务端，使用上面同一个可执行文件即可：
+**运行：** 最省事的是直接双击仓库根目录的 `StudentManageSystemServer.exe`，它会自动以 C 后端启动并打开浏览器；默认 8080 被占用时会自动改试后续端口，以控制台打印的地址为准。
+
+也可以手动启动原来的通用程序（需要自己打开浏览器）：
 
 ```bash
 # Windows / MinGW 编译后
@@ -162,7 +195,7 @@ gcc -std=c11 -Wall -o StudentManageSystem main.c Student.c ForwardList.c Student
 
 Windows 也可以直接双击 [`start-server.bat`](start-server.bat)，它会自动查找 `build/Debug/outDebug.exe`（或 Release 版本）并以 `server` 模式启动。
 
-然后用浏览器打开终端提示的地址（默认 **http://127.0.0.1:8080**）。界面侧边栏会显示「C 后端已连接」，此时：
+手动启动后打开终端提示的地址（默认 **http://127.0.0.1:8080**；端口回退时以实际打印为准）。界面侧边栏会显示「C 后端已连接」，此时：
 
 - 添加 / 修改 / 删除学生直接作用于 C 程序的内存链表；
 - 每次修改自动保存到 `data/student.txt`；
@@ -202,7 +235,7 @@ Windows 也可以直接双击 [`start-server.bat`](start-server.bat)，它会自
 
 ### 快速开始
 
-1. **推荐**：使用 VS Code 一键编译，然后运行 `build/Debug/outDebug.exe server`，浏览器打开 `http://127.0.0.1:8080`。
+1. **推荐**：直接双击仓库根目录的 `StudentManageSystemServer.exe`，它会自动启动 C 后端并打开浏览器（默认 `http://127.0.0.1:8080`，被占用时自动改试后续端口）。也可以手动运行 `build/Debug/outDebug.exe server` 后自己打开 `http://127.0.0.1:8080`。
 2. 首次打开会自动弹出 4 步新手引导，完成后可从侧边栏「使用说明」重新查看。
 3. 直接编辑学生，数据会自动保存在 C 后端和 `data/student.txt`。
 4. 不启动服务时，也可以双击 `web/index.html` 使用本地模式。
