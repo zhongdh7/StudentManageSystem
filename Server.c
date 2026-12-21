@@ -4,7 +4,8 @@
  * 复用 Student / ForwardList / StudentManager 的数据结构与文件读写，
  * 向 Web 前端提供 REST API，并同时托管 web/ 目录中的静态页面。
  *
- * 本文件不包含 main 函数：由 main.c 在 server 模式下调用 server_run()。
+ * 本文件不包含 main 函数：控制台/服务程序由 main.c 在 server 模式下调用 server_run()，
+ * 双击启动器由 launcher/ServerLauncher.c 调用 server_run_with_options()。
  * 编译与运行方式见 README.md。
  */
 #include <ctype.h>
@@ -28,6 +29,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <shellapi.h>
 typedef SOCKET socket_handle_t;
 #define INVALID_SOCKET_HANDLE INVALID_SOCKET
 #define close_socket closesocket
@@ -36,6 +38,7 @@ typedef SOCKET socket_handle_t;
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 typedef int socket_handle_t;
 #define INVALID_SOCKET_HANDLE (-1)
@@ -954,10 +957,49 @@ static void handle_client(socket_handle_t client, StudentManager *manager)
  * 服务入口（由 main.c 的 main 在 server 模式下调用）
  * ------------------------------------------------------------------ */
 
-int server_run(int port)
+// 用系统默认浏览器打开首页。失败时只提示手动访问，不影响服务继续运行。
+static void open_default_browser(const char *url)
+{
+#ifdef _WIN32
+    wchar_t wide_url[64];
+    if (MultiByteToWideChar(CP_UTF8, 0, url, -1, wide_url,
+                            (int)(sizeof(wide_url) / sizeof(wide_url[0]))) == 0)
+    {
+        fprintf(stderr, "自动打开浏览器失败，请手动访问：%s\n", url);
+        return;
+    }
+    HINSTANCE result = ShellExecuteW(NULL, L"open", wide_url, NULL, NULL, SW_SHOWNORMAL);
+    if ((INT_PTR)result <= 32)
+        fprintf(stderr, "自动打开浏览器失败，请手动访问：%s\n", url);
+    else
+        printf("已用默认浏览器打开：%s\n", url);
+#else
+    pid_t pid = fork();
+    if (pid == 0)
+    {
+#ifdef __APPLE__
+        execlp("open", "open", url, (char *)NULL);
+#else
+        execlp("xdg-open", "xdg-open", url, (char *)NULL);
+#endif
+        _exit(127);
+    }
+    if (pid < 0)
+    {
+        fprintf(stderr, "自动打开浏览器失败，请手动访问：%s\n", url);
+        return;
+    }
+    waitpid(pid, NULL, WNOHANG);
+    printf("已请求系统默认浏览器打开：%s\n", url);
+#endif
+}
+
+static int run_server(int port, unsigned int options)
 {
     if (port <= 0 || port > 65535)
         port = SERVER_DEFAULT_PORT;
+    bool open_browser = (options & SERVER_OPTION_OPEN_BROWSER) != 0;
+    bool allow_port_fallback = (options & SERVER_OPTION_PORT_FALLBACK) != 0;
 
     StudentManager *manager = student_manager_alloc();
     if (!manager)
@@ -1000,19 +1042,68 @@ int server_run(int port)
         return 1;
     }
 
+#ifdef _WIN32
+    // Windows 的 SO_REUSEADDR 允许第二个进程绑定同一端口，导致两个实例同时监听；
+    // 改用独占绑定，端口已被占用时 bind 会失败，从而给出明确提示。
+    BOOL exclusive = TRUE;
+    setsockopt(server_socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+               (const char *)&exclusive, sizeof(exclusive));
+#else
     int reuse = 1;
     setsockopt(server_socket, SOL_SOCKET, SO_REUSEADDR,
                (const char *)&reuse, sizeof(reuse));
+#endif
 
     struct sockaddr_in address;
     memset(&address, 0, sizeof(address));
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = inet_addr("127.0.0.1");
-    address.sin_port = htons((unsigned short)port);
 
-    if (bind(server_socket, (struct sockaddr *)&address, sizeof(address)) != 0)
+    // 端口绑定：默认端口被占用时，launcher 会带 PORT_FALLBACK 选项，依次向后尝试
+    int first_port = port;
+    int last_candidate = first_port + 20 <= 65535 ? first_port + 20 : 65535;
+    for (int candidate = first_port;; candidate++)
     {
-        perror("绑定端口失败（端口可能已被占用）");
+        address.sin_port = htons((unsigned short)candidate);
+        if (bind(server_socket, (struct sockaddr *)&address, sizeof(address)) == 0)
+        {
+            port = candidate;
+            break;
+        }
+#ifdef _WIN32
+        int bind_error = WSAGetLastError();
+        bool port_unavailable = (bind_error == WSAEADDRINUSE || bind_error == WSAEACCES);
+#else
+        int bind_error = errno;
+        bool port_unavailable = (bind_error == EADDRINUSE || bind_error == EACCES);
+#endif
+        if (allow_port_fallback && port_unavailable && candidate < last_candidate)
+        {
+            fprintf(stderr, "端口 %d 已被占用或无法使用，自动尝试端口 %d...\n", candidate, candidate + 1);
+            continue;
+        }
+        if (allow_port_fallback && candidate > first_port)
+        {
+            fprintf(stderr, "绑定端口失败：端口 %d–%d 均已被占用或无法使用。请关闭占用这些端口的程序后重试，或指定其他端口。\n",
+                    first_port, candidate);
+        }
+        else
+        {
+#ifdef _WIN32
+            if (port_unavailable)
+                fprintf(stderr, "绑定端口失败：端口 %d 已被占用或无法使用，请关闭占用该端口的程序，或换一个端口重试。\n", candidate);
+            else
+                fprintf(stderr, "绑定端口失败（错误码 %d）：端口 %d 可能已被占用。\n", bind_error, candidate);
+#else
+            if (port_unavailable)
+                fprintf(stderr, "绑定端口失败：端口 %d 已被占用或无法使用，请关闭占用该端口的程序，或换一个端口重试。\n", candidate);
+            else
+            {
+                errno = bind_error;
+                perror("绑定端口失败");
+            }
+#endif
+        }
         close_socket(server_socket);
         student_manager_free(manager);
 #ifdef _WIN32
@@ -1035,6 +1126,15 @@ int server_run(int port)
     printf("C 后端服务已启动：http://127.0.0.1:%d\n", port);
     printf("请用浏览器打开上面的地址；数据文件：%s\n", manager->filename);
     printf("按 Ctrl+C 停止服务。\n");
+    fflush(stdout);
+
+    if (open_browser)
+    {
+        char url[64];
+        snprintf(url, sizeof(url), "http://127.0.0.1:%d/", port);
+        open_default_browser(url);
+        fflush(stdout);
+    }
 
     while (true)
     {
@@ -1060,4 +1160,14 @@ int server_run(int port)
     WSACleanup();
 #endif
     return 0;
+}
+
+int server_run(int port)
+{
+    return run_server(port, 0);
+}
+
+int server_run_with_options(int port, unsigned int options)
+{
+    return run_server(port, options);
 }
